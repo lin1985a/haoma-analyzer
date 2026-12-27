@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>号码分析器 · 手机版</title>
+<style>
+  :root{
+    --bg:#0f172a; --panel:#1e293b; --panel2:#273449; --line:#334155;
+    --text:#e2e8f0; --dim:#94a3b8; --accent:#38bdf8; --accent2:#22c55e;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0; padding:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;}
+  body{padding:14px 12px calc(22px + env(safe-area-inset-bottom)); max-width:820px; margin:0 auto;}
+  h1{font-size:19px; margin:2px 0 4px; letter-spacing:.5px;}
+  .sub{font-size:12px; color:var(--dim); margin-bottom:14px; line-height:1.5;}
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; margin-bottom:12px;}
+  .row{display:flex; gap:8px; flex-wrap:wrap;}
+  .row > *{flex:1 1 0; min-width:0;}
+  button{
+    appearance:none; border:0; border-radius:11px; padding:13px 10px; font-size:15px;
+    font-weight:600; color:#0b1220; background:var(--accent); width:100%;
+    font-family:inherit; cursor:pointer;
+  }
+  button.ghost{background:var(--panel2); color:var(--text); border:1px solid var(--line);}
+  button.go{background:var(--accent2); color:#06210f; font-size:16px; padding:15px 10px;}
+  button:disabled{opacity:.45;}
+  label.lbl{display:block; font-size:12px; color:var(--dim); margin:10px 0 6px;}
+  input[type=text],input[type=number]{
+    width:100%; padding:12px; font-size:16px; border-radius:11px; font-family:inherit;
+    background:#0b1220; color:var(--text); border:1px solid var(--line);
+  }
+  .chk{display:flex; align-items:center; gap:9px; font-size:14px; margin-top:12px; color:var(--text);}
+  .chk input{width:20px; height:20px; accent-color:var(--accent);}
+  .files{font-size:12px; color:var(--dim); margin-top:10px; line-height:1.6; word-break:break-all;}
+  .bar{height:6px; background:#0b1220; border-radius:4px; overflow:hidden; margin-top:10px; display:none;}
+  .bar > i{display:block; height:100%; width:0%; background:var(--accent); transition:width .18s;}
+  .status{font-size:12px; color:var(--dim); margin-top:8px; min-height:16px;}
+  pre.out{
+    margin:0; padding:12px; background:#0b1220; border:1px solid var(--line); border-radius:12px;
+    font-family:ui-monospace,Menlo,Consolas,"Courier New",monospace;
+    font-size:12px; line-height:1.55; white-space:pre; overflow:auto; max-height:60vh;
+    -webkit-overflow-scrolling:touch; color:#dbeafe;
+  }
+  .tip{font-size:11px; color:var(--dim); line-height:1.6; margin-top:10px;}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+
+<h1>号码分析器 · 手机版</h1>
+<div class="sub">连续未出阈值统计：选 txt（可多选）或选文件夹 → 自动按阈值归类 → 每个阈值末尾出带【期数】的还原统计。</div>
+
+<!-- ===== 输入区 ===== -->
+<div class="card">
+  <div class="row">
+    <button class="ghost" id="btnFiles">选择 txt（可多选）</button>
+    <button class="ghost" id="btnFolder">选择文件夹</button>
+  </div>
+  <input type="file" id="inpFiles" accept=".txt,text/plain" multiple class="hidden">
+  <input type="file" id="inpFolder" webkitdirectory directory multiple class="hidden">
+  <div class="files" id="fileInfo">还没有选择数据</div>
+
+  <label class="lbl">期数（选文件夹后自动识别，可手改）</label>
+  <input type="text" id="issue" inputmode="numeric" placeholder="例如 6361">
+
+  <label class="lbl">阈值（逗号分隔，多个一起出）</label>
+  <input type="text" id="ths" value="7,6,5,4,3" inputmode="numeric">
+
+  <label class="chk"><input type="checkbox" id="absChk" checked> 同时输出各号码当前连续未出 / 历史最长</label>
+  <label class="chk"><input type="checkbox" id="concChk"> 同时输出「同一份里有几个号码在冷」的分布（较慢）</label>
+
+  <div class="bar" id="bar"><i></i></div>
+  <div class="status" id="status"></div>
+</div>
+
+<div class="card">
+  <button class="go" id="btnRun">开始分析</button>
+</div>
+
+<!-- ===== 结果区 ===== -->
+<div class="card">
+  <div class="row" style="margin-bottom:10px">
+    <button class="ghost" id="btnCopy">复制结果</button>
+    <button class="ghost" id="btnSave">保存 txt</button>
+    <button class="ghost" id="btnClear">清空</button>
+  </div>
+  <pre class="out" id="out">结果会显示在这里</pre>
+  <div class="tip">手机提示：浏览器菜单里「添加到主屏幕」后，就从桌面图标直接打开，像 App 一样用。</div>
+</div>
+
+<script>
+/* ================= 解析：把每行还原成一组 01–49 号码 ================= */
+const STAT_RE = /共\s*\d+\s*次|[（(]\s*\d+\s*码\s*[)）]/;      // 次数统计行，不是号码集合
+const PREFIX_RE = /[【〖][^】〗]*[】〗]/g;                        // 行首标注块
+const TAIL_RE = /[=＝]?\s*\d+\s*码\s*$/;                         // 行尾 =27码
+
+function extractNums(line){
+  const groups = line.match(/\d{1,2}(?:[\s,，]+\d{1,2})*/g) || [];
+  let best = null;
+  for (const g of groups){
+    const nums = (g.match(/\d+/g) || []).map(Number);
+    if (nums.length >= 2 && (!best || nums.length > best.length)) best = nums;
+  }
+  if (!best && /^\d{1,2}\s*[,，]?$/.test(line)){
+    const one = parseInt(line, 10);
+    best = isNaN(one) ? null : [one];
+  }
+  return best;
+}
+
+function parseDraws(text){
+  const draws = [];
+  let prevStat = false;
+  for (const raw of text.split(/\r?\n/)){
+    if (!raw.trim()) continue;
+    if (STAT_RE.test(raw)){ prevStat = true; continue; }
+    if (prevStat && /^\s/.test(raw)) continue;      // 统计行折行后的缩进续行
+    prevStat = false;
+    const s = raw.replace(TAIL_RE, "").replace(PREFIX_RE, " ").trim();
+    const nums = extractNums(s);
+    if (!nums) continue;
+    const set = new Set();
+    for (const n of nums) if (n >= 1 && n <= 49) set.add(n);
+    if (set.size) draws.push(set);
+  }
+  return draws;
+}
+
+/* ================= 统计：每个号码的连续未出段 ================= */
+function scanDraws(draws, thresholds){
+  const total = draws.length;
+  const cur = new Array(50).fill(0);
+  const mx  = new Array(50).fill(0);
+  const cnt = {};
+  for (const th of thresholds) cnt[th] = new Array(50).fill(0);
+
+  for (let n = 1; n <= 49; n++){
+    const runs = [];
+    let run = 0, longest = 0;
+    for (let i = 0; i < total; i++){
+      if (draws[i].has(n)){
+        if (run){ runs.push(run); if (run > longest) longest = run; run = 0; }
+      } else run++;
+    }
+    if (run){ runs.push(run); if (run > longest) longest = run; }
+    cur[n] = run;
+    mx[n]  = longest;
+    for (const th of thresholds){
+      let c = 0;
+      for (const r of runs) if (r >= th) c++;
+      cnt[th][n] = c;
+    }
+  }
+  return { total, cur, mx, cnt };
+}
+
+/* 同一份里同时在冷：每份累计“达标号码个数”，取峰值过高 */
+function concurrentLines(draws, thresholds){
+  const run = new Array(50).fill(0);
+  const rs = new Array(50).fill(0);
+  const thSet = new Set(thresholds);
+  const total = { };
+  const maxCold = { };
+  const hits = { };            // th -> {份下标: 个数}
+  for (const th of thresholds){ total[th] = 0; maxCold[th] = 0; hits[th] = []; }
+
+  for (let i = 0; i < draws.length; i++){
+    const s = draws[i];
+    for (let n = 1; n <= 49; n++){
+      if (s.has(n)) run[n] = 0; else run[n]++;
+    }
+    for (const th of thresholds){
+      let c = 0;
+      for (let n = 1; n <= 49; n++) if (run[n] >= th) c++;
+      total[th] += c;
+      if (c > maxCold[th]) maxCold[th] = c;
+      hits[th].push(c);
+    }
+  }
+
+  const out = ["〖同一份里同时在冷（连续未出达标）的号码个数〗"];
+  for (const th of thresholds){
+    out.push(`≥${th} 份：合计 ${total[th]} 次（最多 ${maxCold[th]} 个同时冷）`);
+    const idxs = hits[th].map((c, i) => [c, i]).filter(p => p[0] > 0)
+                        .sort((a, b) => b[0] - a[0] || b[1] - a[1]).slice(0, 3);
+    for (const [c, i] of idxs){
+      const nums = [];
+      for (let n = 1; n <= 49; n++){
+        const r = runEndingAt(draws, i, n);
+        if (r >= th) nums.push(String(n).padStart(2, "0"));
+      }
+      out.push(`    峰值 第${i + 1}份 ${c}个：` + nums.join(","));
+    }
+    out.push("");
+  }
+  return out;
+}
+
+function runEndingAt(draws, idx, n){
+  let r = 0;
+  for (let j = idx; j >= 0; j--){
+    if (draws[j].has(n)) break;
+    r++;
+  }
+  return r;
+}
+
+/* ================= 输出格式（与电脑版逐字一致） ================= */
+function countBlock(cnt){
+  const groups = new Map();
+  for (let n = 1; n <= 49; n++){
+    const c = cnt[n];
+    if (!groups.has(c)) groups.set(c, []);
+    groups.get(c).push(String(n).padStart(2, "0"));
+  }
+  const keys = [...groups.keys()].sort((a, b) => a - b);
+  const lines = keys.map(c => `〖${c}次〗:` + groups.get(c).join(","));
+  lines.push("合计触发条数: " + cnt.reduce((a, b) => a + b, 0));
+  return lines;
+}
+
+function absenceLines(cur, mx){
+  const out = ["〖各号码当前连续未出份数〗（按份数从多到少）"];
+  const g = new Map();
+  for (let n = 1; n <= 49; n++){
+    const c = cur[n];
+    if (!g.has(c)) g.set(c, []);
+    g.get(c).push(n);
+  }
+  for (const c of [...g.keys()].sort((a, b) => b - a)){
+    out.push(`[${c}份]` + g.get(c).sort((a, b) => a - b).map(n => String(n).padStart(2, "0") + ",").join(""));
+  }
+  out.push("");
+  out.push("〖历史最长连续未出〗（按份数从多到少）");
+  const g2 = new Map();
+  for (let n = 1; n <= 49; n++){
+    const c = mx[n];
+    if (!g2.has(c)) g2.set(c, []);
+    g2.get(c).push(n);
+  }
+  for (const c of [...g2.keys()].sort((a, b) => b - a)){
+    out.push(`[${c}份]` + g2.get(c).sort((a, b) => a - b).map(n => String(n).padStart(2, "0") + ",").join(""));
+  }
+  return out;
+}
+
+/* ================= 期数识别：文件夹名末尾数字 ================= */
+function issueOf(name){
+  const m = String(name).match(/(\d{3,6})\s*$/);
+  return m ? m[1] : "";
+}
+
+/* ================= 界面逻辑 ================= */
+const $ = id => document.getElementById(id);
+const state = { files: [], folderName: "", resultText: "", busy: false };
+
+function pickInto(input){ input.value = ""; input.click(); }
+
+$("btnFiles").onclick  = () => pickInto($("inpFiles"));
+$("btnFolder").onclick = () => pickInto($("inpFolder"));
+
+$("inpFiles").onchange = e => {
+  const list = [...e.target.files].filter(f => /\.txt$/i.test(f.name));
+  if (!list.length){ alert("请选择 .txt 文本"); return; }
+  state.files = list;
+  state.folderName = "";
+  $("issue").value = issueOf(list[0].name);
+  showFiles();
+};
+
+$("inpFolder").onchange = e => {
+  const all = [...e.target.files].filter(f => /\.txt$/i.test(f.name));
+  if (!all.length){ alert("这个文件夹里没有 .txt"); return; }
+  state.files = all;
+  const rel = all[0].webkitRelativePath || "";
+  state.folderName = rel ? rel.split("/")[0] : "";
+  $("issue").value = issueOf(state.folderName);
+  showFiles();
+};
+
+function showFiles(){
+  const names = state.files.map(f => f.name);
+  const head = state.folderName ? `文件夹：${state.folderName}（${state.files.length} 个 txt）` : `${state.files.length} 个 txt`;
+  $("fileInfo").textContent = head + "\n" + names.slice(0, 8).join("、") + (names.length > 8 ? " …" : "");
+}
+
+function parseThs(){
+  const s = $("ths").value.trim();
+  if (!s) return [];
+  const vals = [];
+  for (const part of s.replace(/，/g, ",").split(",")){
+    const t = part.trim();
+    if (!t) continue;
+    if (!/^\d+$/.test(t) || +t <= 0) throw new Error(`阈值「${t}」不是正整数`);
+    vals.push(+t);
+  }
+  return [...new Set(vals)].sort((a, b) => b - a);
+}
+
+function readFileText(file){
+  return new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result);
+    fr.onerror = () => rej(fr.error || new Error("读取失败"));
+    fr.readAsText(file, "utf-8");
+  });
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function run(){
+  if (state.busy) return;
+  if (!state.files.length){ alert("先选择 txt 或文件夹"); return; }
+  let ths;
+  try { ths = parseThs(); } catch (e){ alert(e.message); return; }
+  const withAbs  = $("absChk").checked;
+  const withConc = $("concChk").checked;
+  if (!ths.length && !withAbs){ alert("阈值和当前未出至少选一个"); return; }
+
+  state.busy = true;
+  $("btnRun").disabled = true;
+  $("bar").style.display = "block";
+  $("status").textContent = "开始分析…";
+  const out = [];
+  const rows = [];
+  const errors = [];
+  let sumTotal = 0;
+  const files = state.files.slice().sort((a, b) =>
+    (a.webkitRelativePath || "").localeCompare(b.webkitRelativePath || "") || a.name.localeCompare(b.name));
+
+  for (let i = 0; i < files.length; i++){
+    const f = files[i];
+    $("bar").firstElementChild.style.width = ((i / files.length) * 100).toFixed(1) + "%";
+    $("status").textContent = `分析中 ${i + 1}/${files.length}  ${f.name}`;
+    await sleep(0);                       // 让进度条刷出来
+    try{
+      const text = await readFileText(f);
+      const draws = parseDraws(text);
+      if (!draws.length){ errors.push([f.name, "没读到 01–49 号码"]); continue; }
+      const r = scanDraws(draws, ths);
+      rows.push({
+        name: f.name, total: r.total, cnt: r.cnt, cur: r.cur, mx: r.mx,
+        concurrent: (withConc && ths.length) ? concurrentLines(draws, ths) : []
+      });
+      sumTotal += r.total;
+    }catch(e){
+      errors.push([f.name, e.message || String(e)]);
+    }
+  }
+
+  const folderName = state.folderName || "号码分析";
+  const issue = ($("issue").value.trim() || issueOf(folderName) || "");
+  const tag = issue ? `【${issue}期】` : "";
+
+  out.push(`▶▶▶ 【目录：${folderName}】 共 ${files.length} 个文本 / 成功 ${rows.length} / 合计 ${sumTotal} 份 ◀◀◀`);
+  out.push("");
+  if (errors.length){
+    out.push("〔跳过/失败的文件〕");
+    for (const [n, why] of errors) out.push(`  - ${n}：${why}`);
+    out.push("");
+  }
+
+  // ① 按阈值归类 + 每个阈值的还原统计
+  for (const th of ths){
+    out.push("═".repeat(64));
+    out.push(`【连续未出 ≥ ${th} 份】 共 ${rows.length} 个文本 / 合计 ${sumTotal} 份`);
+    out.push("");
+    for (const r of rows){
+      out.push(`◆ ${r.name}（${r.total} 份）`);
+      out.push(...countBlock(r.cnt[th]));
+      out.push("");
+    }
+    const merged = new Array(50).fill(0);
+    for (const r of rows) for (let n = 1; n <= 49; n++) merged[n] += r.cnt[th][n];
+    const t = merged.reduce((a, b) => a + b, 0);
+    out.push(`──── ${tag}还原统计 · ≥${th} 份（合并 ${rows.length} 个文本 / 总份数 ${sumTotal}）────`);
+    out.push(...countBlock(merged));
+    out.push(`平均 ${(t / 49).toFixed(2)} 条/码`);
+    out.push("");
+  }
+
+  // ② 各文本当前未出 / 历史最长
+  if (withAbs){
+    out.push("═".repeat(64));
+    out.push("〔各号码当前连续未出份数 / 历史最长〕");
+    out.push("");
+    for (const r of rows){
+      out.push(`◆ ${r.name}（${r.total} 份）`);
+      out.push(...absenceLines(r.cur, r.mx));
+      out.push("");
+    }
+  }
+
+  // ③ 同一份里同时在冷
+  if (withConc && ths.length){
+    out.push("═".repeat(64));
+    out.push("〔同一份里同时在冷的号码个数〕");
+    out.push("");
+    for (const r of rows){
+      out.push(`◆ ${r.name}（${r.total} 份）`);
+      out.push(...r.concurrent);
+      out.push("");
+    }
+  }
+
+  state.resultText = out.join("\n");
+  state.lastName = (issue ? issue + "期_" : "") + folderName + "_分析结果";
+  $("out").textContent = state.resultText;
+  $("bar").firstElementChild.style.width = "100%";
+  $("status").textContent = `完成：${rows.length}/${files.length} 个文件，合计 ${sumTotal} 份`;
+  state.busy = false;
+  $("btnRun").disabled = false;
+}
+
+$("btnRun").onclick = run;
+
+$("btnCopy").onclick = async () => {
+  if (!state.resultText){ alert("还没有结果"); return; }
+  try{
+    await navigator.clipboard.writeText(state.resultText);
+    $("status").textContent = "已复制到剪贴板";
+  }catch(e){
+    const ta = document.createElement("textarea");
+    ta.value = state.resultText; document.body.appendChild(ta); ta.select();
+    document.execCommand("copy"); ta.remove();
+    $("status").textContent = "已复制到剪贴板";
+  }
+};
+
+$("btnSave").onclick = () => {
+  if (!state.resultText){ alert("还没有结果"); return; }
+  const blob = new Blob(["\ufeff" + state.resultText.replace(/\n/g, "\r\n")], {type: "text/plain;charset=utf-8"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = (state.lastName || "号码分析结果") + ".txt";
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  $("status").textContent = "已保存到下载目录";
+};
+
+$("btnClear").onclick = () => {
+  state.resultText = "";
+  $("out").textContent = "结果会显示在这里";
+  $("status").textContent = "";
+  $("bar").style.display = "none";
+};
+</script>
+</body>
+</html>
