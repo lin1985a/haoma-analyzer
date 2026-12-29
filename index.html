@@ -253,8 +253,8 @@ function absenceLines(cur, mx){
 
 /* ================= 期数识别：文件夹名末尾数字 ================= */
 function issueOf(name){
-  const m = String(name).match(/(\d{3,6})\s*$/);
-  return m ? m[1] : "";
+  const ms = String(name).match(/\d{3,6}/g);     // 取最后一段 3–6 位数字做期数
+  return ms && ms.length ? ms[ms.length - 1] : "";
 }
 
 /* ================= 压缩包（RAR / ZIP / 7z）：页内解压 ================= */
@@ -273,8 +273,8 @@ async function ensureArchive(){
   const Archive = mod.Archive || (mod.default && mod.default.Archive);
   if (!Archive) throw new Error("解压组件初始化失败");
   Archive.init({
-    getWorker: async () => {
-      // 跨域地址不能直接 new Worker，先写成 Blob 模块再由它 import CDN 上的 worker
+    // 注意：getWorker 必须是同步函数，且每次返回新的 Worker（解压完库会 terminate）
+    getWorker: () => {
       const src = 'import "' + CDN + 'worker-bundle.js";';
       const url = URL.createObjectURL(new Blob([src], {type: "text/javascript"}));
       return new Worker(url, {type: "module"});
