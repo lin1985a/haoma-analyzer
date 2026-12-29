@@ -53,15 +53,17 @@
 <body>
 
 <h1>号码分析器 · 手机版</h1>
-<div class="sub">连续未出阈值统计：选 txt（可多选）或选文件夹 → 自动按阈值归类 → 每个阈值末尾出带【期数】的还原统计。</div>
+<div class="sub">连续未出阈值统计：选 txt、RAR/ZIP 压缩包或文件夹 → 自动按阈值归类 → 每个阈值末尾出带【期数】的还原统计。</div>
 
 <!-- ===== 输入区 ===== -->
 <div class="card">
   <div class="row">
     <button class="ghost" id="btnFiles">选择 txt（可多选）</button>
+    <button class="ghost" id="btnArc">选择 RAR / ZIP</button>
     <button class="ghost" id="btnFolder">选择文件夹</button>
   </div>
   <input type="file" id="inpFiles" accept=".txt,text/plain" multiple class="hidden">
+  <input type="file" id="inpArc" accept=".rar,.zip,.7z,.tar,.gz,.tgz" multiple class="hidden">
   <input type="file" id="inpFolder" webkitdirectory directory multiple class="hidden">
   <div class="files" id="fileInfo">还没有选择数据</div>
 
@@ -255,13 +257,56 @@ function issueOf(name){
   return m ? m[1] : "";
 }
 
+/* ================= 压缩包（RAR / ZIP / 7z）：页内解压 ================= */
+const ARC_RE = /\.(rar|zip|7z|tar|gz|tgz)$/i;
+const CDN = "https://cdn.jsdelivr.net/npm/libarchive.js@2.0.2/dist/";
+let ArchiveMod = null;
+
+async function ensureArchive(){
+  if (ArchiveMod) return ArchiveMod;
+  let mod;
+  try{
+    mod = await import(CDN + "libarchive.js");
+  }catch(e){
+    throw new Error("解压组件下载失败（需联网，首次约 1MB）");
+  }
+  const Archive = mod.Archive || (mod.default && mod.default.Archive);
+  if (!Archive) throw new Error("解压组件初始化失败");
+  Archive.init({
+    getWorker: async () => {
+      // 跨域地址不能直接 new Worker，先写成 Blob 模块再由它 import CDN 上的 worker
+      const src = 'import "' + CDN + 'worker-bundle.js";';
+      const url = URL.createObjectURL(new Blob([src], {type: "text/javascript"}));
+      return new Worker(url, {type: "module"});
+    }
+  });
+  ArchiveMod = Archive;
+  return Archive;
+}
+
+async function extractArchive(file){
+  const Archive = await ensureArchive();
+  const archive = await Archive.open(file);
+  await archive.extractFiles();
+  const arr = await archive.getFilesArray();
+  const out = [];
+  for (const item of arr){
+    const f = item && item.file;
+    if (!f) continue;
+    const nm = f.name || (item.path ? String(item.path).split("/").pop() : "");
+    if (/\.txt$/i.test(nm)) out.push(f);
+  }
+  return out;
+}
+
 /* ================= 界面逻辑 ================= */
 const $ = id => document.getElementById(id);
-const state = { files: [], folderName: "", resultText: "", busy: false };
+const state = { files: [], folderName: "", arcName: "", resultText: "", busy: false };
 
 function pickInto(input){ input.value = ""; input.click(); }
 
 $("btnFiles").onclick  = () => pickInto($("inpFiles"));
+$("btnArc").onclick    = () => pickInto($("inpArc"));
 $("btnFolder").onclick = () => pickInto($("inpFolder"));
 
 $("inpFiles").onchange = e => {
@@ -269,7 +314,18 @@ $("inpFiles").onchange = e => {
   if (!list.length){ alert("请选择 .txt 文本"); return; }
   state.files = list;
   state.folderName = "";
+  state.arcName = "";
   $("issue").value = issueOf(list[0].name);
+  showFiles();
+};
+
+$("inpArc").onchange = e => {
+  const list = [...e.target.files].filter(f => ARC_RE.test(f.name));
+  if (!list.length){ alert("请选择 RAR / ZIP / 7z 压缩包"); return; }
+  state.files = list;
+  state.folderName = "";
+  state.arcName = list[0].name.replace(ARC_RE, "");
+  $("issue").value = issueOf(state.arcName);
   showFiles();
 };
 
@@ -277,6 +333,7 @@ $("inpFolder").onchange = e => {
   const all = [...e.target.files].filter(f => /\.txt$/i.test(f.name));
   if (!all.length){ alert("这个文件夹里没有 .txt"); return; }
   state.files = all;
+  state.arcName = "";
   const rel = all[0].webkitRelativePath || "";
   state.folderName = rel ? rel.split("/")[0] : "";
   $("issue").value = issueOf(state.folderName);
@@ -285,7 +342,11 @@ $("inpFolder").onchange = e => {
 
 function showFiles(){
   const names = state.files.map(f => f.name);
-  const head = state.folderName ? `文件夹：${state.folderName}（${state.files.length} 个 txt）` : `${state.files.length} 个 txt`;
+  const isArc = state.files.some(f => ARC_RE.test(f.name));
+  const head = state.folderName
+    ? `文件夹：${state.folderName}（${state.files.length} 个 txt）`
+    : (isArc ? `压缩包：${state.files.length} 个（开始分析时在页内解压，首次需联网加载解压组件）`
+             : `${state.files.length} 个 txt`);
   $("fileInfo").textContent = head + "\n" + names.slice(0, 8).join("、") + (names.length > 8 ? " …" : "");
 }
 
@@ -330,12 +391,33 @@ async function run(){
   const rows = [];
   const errors = [];
   let sumTotal = 0;
-  const files = state.files.slice().sort((a, b) =>
+  let files = state.files.slice();
+
+  // 压缩包：先在页内解出里面的 .txt
+  if (files.some(f => ARC_RE.test(f.name))){
+    const expanded = [];
+    for (const f of files){
+      if (!ARC_RE.test(f.name)){ expanded.push(f); continue; }
+      $("status").textContent = `解压中：${f.name}（首次需联网加载解压组件）`;
+      await sleep(0);
+      try{
+        const inner = await extractArchive(f);
+        if (!inner.length) errors.push([f.name, "压缩包里没有 .txt"]);
+        else expanded.push(...inner);
+      }catch(e){
+        errors.push([f.name, "解压失败：" + ((e && e.message) ? e.message : String(e)) +
+                            "；可先把压缩包解压成文件夹再选择"]);
+      }
+    }
+    files = expanded;
+  }
+
+  files.sort((a, b) =>
     (a.webkitRelativePath || "").localeCompare(b.webkitRelativePath || "") || a.name.localeCompare(b.name));
 
   for (let i = 0; i < files.length; i++){
     const f = files[i];
-    $("bar").firstElementChild.style.width = ((i / files.length) * 100).toFixed(1) + "%";
+    $("bar").firstElementChild.style.width = ((i / Math.max(files.length, 1)) * 100).toFixed(1) + "%";
     $("status").textContent = `分析中 ${i + 1}/${files.length}  ${f.name}`;
     await sleep(0);                       // 让进度条刷出来
     try{
@@ -353,7 +435,7 @@ async function run(){
     }
   }
 
-  const folderName = state.folderName || "号码分析";
+  const folderName = state.folderName || state.arcName || "号码分析";
   const issue = ($("issue").value.trim() || issueOf(folderName) || "");
   const tag = issue ? `【${issue}期】` : "";
 
